@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>ピアノ譜めくり (試作)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+  :root { --bar: rgba(30,30,34,.92); --fg: #f2f2f2; --accent: #4fa3ff; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #111; color: var(--fg);
+    font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; overflow: hidden;
+    overscroll-behavior: none; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #fff; }
+  #page { display: block; background: #fff; }
+  #empty { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 16px;
+    align-items: center; justify-content: center; text-align: center; padding: 24px; background: #1b1b1f; line-height: 1.7; }
+  #empty h1 { margin: 0; font-size: 26px; }
+  #empty p { margin: 0; color: #bbb; max-width: 560px; }
+  button, .btn { font: inherit; color: var(--fg); background: #3a3a40; border: 0; border-radius: 12px;
+    padding: 12px 18px; min-height: 44px; cursor: pointer; }
+  button.primary, .btn.primary { background: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; }
+  #bar { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 8px) 12px 8px;
+    background: var(--bar); display: flex; gap: 8px; align-items: center; z-index: 20; transition: transform .2s; }
+  #bar.hidden { transform: translateY(-110%); }
+  #bar .grow { flex: 1; text-align: center; font-size: 15px; color: #ccc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #hud { position: fixed; left: 0; right: 0; bottom: 0; padding: 6px 14px calc(env(safe-area-inset-bottom) + 6px);
+    display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: #555; z-index: 10;
+    pointer-events: none; }
+  #hud .pill { background: rgba(255,255,255,.75); border-radius: 10px; padding: 2px 10px; }
+  #flash { position: fixed; top: 50%; font-size: 90px; line-height: 1; opacity: 0; z-index: 15; pointer-events: none;
+    transform: translateY(-50%); color: var(--accent); text-shadow: 0 0 12px #fff; }
+  #flash.next { right: 24px; } #flash.prev { left: 24px; }
+  #flash.show { animation: fl .6s ease-out; }
+  @keyframes fl { 0% { opacity: .95 } 100% { opacity: 0 } }
+  #cam { position: fixed; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 34px); width: 150px; height: 112px; z-index: 12;
+    border-radius: 10px; overflow: hidden; background: #000; border: 2px solid #ddd; display: none; }
+  #cam.on { display: block; }
+  #cam video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+  #ring { position: fixed; right: 18px; bottom: calc(env(safe-area-inset-bottom) + 160px); width: 12px; height: 0;
+    background: var(--accent); border-radius: 6px; z-index: 13; transition: height .05s linear; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 92vw); background: #232328; z-index: 30;
+    padding: calc(env(safe-area-inset-top) + 14px) 18px 24px; overflow-y: auto; transform: translateX(105%); transition: transform .2s;
+    box-shadow: -6px 0 24px rgba(0,0,0,.4); font-size: 15px; }
+  #panel.open { transform: none; }
+  #panel h2 { font-size: 17px; margin: 18px 0 8px; }
+  #panel label { display: block; margin: 12px 0 4px; color: #ddd; }
+  #panel input[type=range] { width: 100%; }
+  #panel .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #panel .small { color: #9a9aa3; font-size: 13px; line-height: 1.6; }
+  .meter { height: 14px; background: #3a3a40; border-radius: 7px; overflow: hidden; position: relative; margin: 4px 0 10px; }
+  .meter > i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); }
+  .meter > b { position: absolute; top: 0; bottom: 0; width: 2px; background: #ff7a59; }
+  #status { margin: 8px 0; padding: 8px 10px; background: #1a1a1e; border-radius: 8px; min-height: 40px; }
+  .mono { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+
+<div id="stage"><canvas id="page" width="1" height="1"></canvas></div>
+
+<div id="empty">
+  <h1>ピアノ譜めくり(試作)</h1>
+  <p>PDF または 写真(JPEG・PNG)の楽譜を開いて、タップ・スワイプ・矢印キー・ペダル、<br>
+     そして <b>片目のウインク</b> でページをめくれます。</p>
+  <label class="btn primary">楽譜を開く<input id="file" type="file" accept="application/pdf,image/jpeg,image/png,image/*" multiple hidden></label>
+  <p style="font-size:13px">写真は複数選ぶと選んだ順に1枚ずつ1ページになります。<br>
+     データはこの端末の中だけで処理され、外部へ送信されません。</p>
+</div>
+
+<div id="bar" class="hidden">
+  <label class="btn">開く<input id="file2" type="file" accept="application/pdf,image/jpeg,image/png,image/*" multiple hidden></label>
+  <button id="prevBtn">◀ 前</button>
+  <div class="grow" id="title"></div>
+  <button id="nextBtn">次 ▶</button>
+  <button id="camBtn">📷 ウインク</button>
+  <button id="gearBtn">⚙︎</button>
+</div>
+
+<div id="flash"></div>
+<div id="hud"><span class="pill" id="pageNo"></span><span class="pill" id="gestureState"></span></div>
+<div id="cam"><video id="video" playsinline muted></video></div>
+<div id="ring"></div>
+
+<div id="panel">
+  <div class="row" style="justify-content:space-between"><b style="font-size:18px">設定</b><button id="closePanel">閉じる</button></div>
+
+  <h2>ウインクで譜めくり</h2>
+  <div class="row">
+    <button id="camStart" class="primary">カメラを開始</button>
+    <button id="camStop">停止</button>
+  </div>
+  <div id="status" class="small">カメラはまだ動いていません。</div>
+
+  <label>あなたの右目の閉じ具合</label>
+  <div class="meter"><i id="mR"></i><b id="tR"></b></div>
+  <label>あなたの左目の閉じ具合</label>
+  <div class="meter"><i id="mL"></i><b id="tL"></b></div>
+  <p class="small">右目だけをつぶったとき、上のバーが伸びれば正しく認識しています。左右が逆なら下の「右目の自動合わせ」を押してください。</p>
+  <div class="row">
+    <button id="calib">右目の自動合わせ(3秒)</button>
+    <button id="swap">左右を入れ替え</button>
+  </div>
+
+  <label>操作の割り当て</label>
+  <div class="row">
+    <button id="mapBtn">右目ウインク = 次へ / 左目ウインク = 前へ</button>
+  </div>
+
+  <label>閉じ判定のしきい値: <span class="mono" id="vClose"></span></label>
+  <input type="range" id="closeTh" min="0.2" max="0.9" step="0.05">
+  <label>片目を閉じ続ける時間: <span class="mono" id="vHold"></span> ms</label>
+  <input type="range" id="holdMs" min="150" max="900" step="50">
+  <label>次の反応までの待ち時間: <span class="mono" id="vCool"></span> ms</label>
+  <input type="range" id="coolMs" min="500" max="3000" step="100">
+
+  <h2>その他</h2>
+  <div class="row">
+    <button id="previewBtn">カメラ映像を表示/非表示</button>
+    <button id="wakeBtn">画面を消さない: <span id="wakeState">ON</span></button>
+  </div>
+  <p class="small">
+    ・両目のふつうのまばたきでは反応しません。<br>
+    ・誤反応が多いときは「しきい値」を上げるか「閉じ続ける時間」を長くしてください。<br>
+    ・反応しないときは、顔が映る位置・明るさ・カメラとの距離(30〜60cm)を調整してください。<br>
+    ・Bluetoothのページめくりペダルは、矢印キー/PageUp・PageDownを送るタイプならそのまま使えます。
+  </p>
+</div>
+
+<script src="lib/pdf.min.js"></script>
+<script type="module">
+import { WinkDetector } from './wink.js';
+
+/* ===================== 状態 ===================== */
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('ppt.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('ppt.' + k, JSON.stringify(v)); } catch {} },
+};
+const settings = {
+  closeTh: store.get('closeTh', 0.55),
+  holdMs: store.get('holdMs', 300),
+  coolMs: store.get('coolMs', 1200),
+  swapEyes: store.get('swapEyes', false),   // true: モデルの left/right をあなたの左右と逆に解釈
+  rightIsNext: store.get('rightIsNext', true),
+  wake: store.get('wake', true),
+};
+
+let pages = [];          // {kind:'pdf', doc, num} | {kind:'img', bitmap}
+let cur = 0;
+let docKey = '';
+let renderToken = 0;
+const cache = new Map(); // index -> canvas (現在ページ±1)
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+
+/* ===================== 表示 ===================== */
+const stage = $('stage');
+const canvas = $('page');
+const ctx = canvas.getContext('2d');
+
+function viewSize() {
+  const vv = window.visualViewport;
+  return { w: Math.floor(vv ? vv.width : innerWidth), h: Math.floor(vv ? vv.height : innerHeight) };
+}
+
+async function renderPageToCanvas(i, w, h) {
+  const p = pages[i];
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const off = document.createElement('canvas');
+  if (p.kind === 'pdf') {
+    const page = await p.doc.getPage(p.num);
+    const v1 = page.getViewport({ scale: 1 });
+    const fit = Math.min(w / v1.width, h / v1.height);
+    const scale = fit * dpr;
+    const vp = page.getViewport({ scale });
+    off.width = Math.floor(vp.width); off.height = Math.floor(vp.height);
+    await page.render({ canvasContext: off.getContext('2d'), viewport: vp }).promise;
+    off.dataset.cssW = (vp.width / dpr).toFixed(2); off.dataset.cssH = (vp.height / dpr).toFixed(2);
+  } else {
+    const bw = p.bitmap.width, bh = p.bitmap.height;
+    const fit = Math.min(w / bw, h / bh);
+    const cw = Math.floor(bw * fit * dpr), ch = Math.floor(bh * fit * dpr);
+    off.width = cw; off.height = ch;
+    const c = off.getContext('2d'); c.imageSmoothingQuality = 'high';
+    c.drawImage(p.bitmap, 0, 0, cw, ch);
+    off.dataset.cssW = (cw / dpr).toFixed(2); off.dataset.cssH = (ch / dpr).toFixed(2);
+  }
+  return off;
+}
+
+async function getCanvas(i) {
+  const { w, h } = viewSize();
+  const key = `${w}x${h}`;
+  const hit = cache.get(i);
+  if (hit && hit.key === key) return hit.canvas;
+  const c = await renderPageToCanvas(i, w, h);
+  cache.set(i, { key, canvas: c });
+  return c;
+}
+
+function trimCache() {
+  for (const k of [...cache.keys()]) if (Math.abs(k - cur) > 1) cache.delete(k);
+}
+
+async function show(i) {
+  if (!pages.length) return;
+  i = Math.max(0, Math.min(pages.length - 1, i));
+  const token = ++renderToken;
+  const c = await getCanvas(i);
+  if (token !== renderToken) return;
+  cur = i;
+  canvas.width = c.width; canvas.height = c.height;
+  canvas.style.width = c.dataset.cssW + 'px'; canvas.style.height = c.dataset.cssH + 'px';
+  ctx.drawImage(c, 0, 0);
+  $('pageNo').textContent = `${cur + 1} / ${pages.length}`;
+  store.set('last.' + docKey, cur);
+  trimCache();
+  // 前後のページを先読み(めくった瞬間に表示できるように)
+  for (const j of [cur + 1, cur - 1]) if (j >= 0 && j < pages.length) getCanvas(j).catch(() => {});
+}
+
+function turn(dir, via) {
+  if (!pages.length) return;
+  const n = cur + dir;
+  if (n < 0 || n >= pages.length) return;
+  flash(dir > 0 ? 'next' : 'prev', via);
+  show(n);
+}
+
+function flash(kind, via) {
+  const f = $('flash');
+  f.className = kind; f.textContent = kind === 'next' ? '▶' : '◀';
+  void f.offsetWidth; f.classList.add('show');
+}
+
+window.addEventListener('resize', () => { cache.clear(); show(cur); });
+window.visualViewport && window.visualViewport.addEventListener('resize', () => { cache.clear(); show(cur); });
+
+/* ===================== ファイル読み込み ===================== */
+async function openFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  $('title').textContent = '読み込み中…';
+  const newPages = [];
+  try {
+    const pdfs = files.filter(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+    const imgs = files.filter(f => !pdfs.includes(f));
+    for (const f of pdfs) {
+      const buf = await f.arrayBuffer();
+      const doc = await pdfjsLib.getDocument({ data: buf }).promise;
+      for (let n = 1; n <= doc.numPages; n++) newPages.push({ kind: 'pdf', doc, num: n });
+    }
+    for (const f of imgs) {
+      const bitmap = await createImageBitmap(f, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(f));
+      newPages.push({ kind: 'img', bitmap });
+    }
+  } catch (e) {
+    console.error(e);
+    $('title').textContent = '読み込みに失敗しました';
+    alert('楽譜を読み込めませんでした: ' + (e && e.message || e));
+    return;
+  }
+  if (!newPages.length) return;
+  pages = newPages; cache.clear();
+  docKey = files.map(f => f.name + ':' + f.size).join('|');
+  $('title').textContent = files.length === 1 ? files[0].name : `${files.length} ファイル`;
+  $('empty').style.display = 'none';
+  const last = store.get('last.' + docKey, 0);
+  await show(Math.min(last, pages.length - 1));
+  setBar(false);
+}
+$('file').addEventListener('change', e => { openFiles(e.target.files); e.target.value = ''; });
+$('file2').addEventListener('change', e => { openFiles(e.target.files); e.target.value = ''; });
+
+/* ===================== タップ・スワイプ・キー ===================== */
+let down = null;
+stage.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+stage.addEventListener('pointerup', e => {
+  if (!down) return;
+  const dx = e.clientX - down.x, dy = e.clientY - down.y, dt = performance.now() - down.t;
+  down = null;
+  if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { turn(dx < 0 ? 1 : -1, 'swipe'); return; }
+  if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && dt < 500) {
+    const w = innerWidth, x = e.clientX;
+    if (x < w * 0.28) turn(-1, 'tap');
+    else if (x > w * 0.72) turn(1, 'tap');
+    else setBar(!barShown);
+  }
+});
+window.addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') return;
+  const k = e.key;
+  if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(k)) { e.preventDefault(); turn(1, 'key'); }
+  else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(k)) { e.preventDefault(); turn(-1, 'key'); }
+});
+$('nextBtn').onclick = () => turn(1, 'btn');
+$('prevBtn').onclick = () => turn(-1, 'btn');
+
+let barShown = false;
+function setBar(v) { barShown = v; $('bar').classList.toggle('hidden', !v); }
+
+/* ===================== 設定パネル ===================== */
+function syncUI() {
+  $('closeTh').value = settings.closeTh; $('vClose').textContent = settings.closeTh.toFixed(2);
+  $('holdMs').value = settings.holdMs; $('vHold').textContent = settings.holdMs;
+  $('coolMs').value = settings.coolMs; $('vCool').textContent = settings.coolMs;
+  $('mapBtn').textContent = settings.rightIsNext ? '右目ウインク = 次へ / 左目ウインク = 前へ(押すと逆に)' : '左目ウインク = 次へ / 右目ウインク = 前へ(押すと逆に)';
+  $('wakeState').textContent = settings.wake ? 'ON' : 'OFF';
+  $('tR').style.left = (settings.closeTh * 100) + '%'; $('tL').style.left = (settings.closeTh * 100) + '%';
+  detector.configure({ closeThreshold: settings.closeTh, openThreshold: Math.min(0.3, settings.closeTh - 0.1), holdMs: settings.holdMs, cooldownMs: settings.coolMs });
+}
+const detector = new WinkDetector();
+for (const [id, key, num] of [['closeTh', 'closeTh', true], ['holdMs', 'holdMs', true], ['coolMs', 'coolMs', true]]) {
+  $(id).addEventListener('input', e => { settings[key] = parseFloat(e.target.value); store.set(key, settings[key]); syncUI(); });
+}
+$('gearBtn').onclick = () => $('panel').classList.add('open');
+$('closePanel').onclick = () => $('panel').classList.remove('open');
+$('mapBtn').onclick = () => { settings.rightIsNext = !settings.rightIsNext; store.set('rightIsNext', settings.rightIsNext); syncUI(); };
+$('swap').onclick = () => { settings.swapEyes = !settings.swapEyes; store.set('swapEyes', settings.swapEyes); setStatus('左右の解釈を入れ替えました。右目だけつぶって確認してください。'); };
+$('previewBtn').onclick = () => $('cam').classList.toggle('on');
+$('wakeBtn').onclick = async () => { settings.wake = !settings.wake; store.set('wake', settings.wake); syncUI(); settings.wake ? requestWake() : releaseWake(); };
+// 設定ボタンを空の画面からも開けるように
+$('empty').addEventListener('dblclick', () => $('panel').classList.add('open'));
+document.addEventListener('keydown', e => { if (e.key === 'g' && !e.target.closest?.('input')) $('panel').classList.toggle('open'); });
+
+/* ===================== 画面を消さない ===================== */
+let wakeLock = null;
+async function requestWake() { try { if (settings.wake && 'wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch {} }
+function releaseWake() { try { wakeLock && wakeLock.release(); } catch {} wakeLock = null; }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') requestWake(); });
+
+/* ===================== カメラ + ウインク検出 ===================== */
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+let landmarker = null, stream = null, running = false, lastVideoTime = -1, lastTick = 0;
+let calibUntil = 0, calibMax = { l: 0, r: 0 };
+const video = $('video');
+
+function setStatus(s) { $('status').textContent = s; }
+
+async function loadLandmarker() {
+  if (landmarker) return landmarker;
+  setStatus('顔認識モデルを読み込み中…(初回のみ。数十MB〜数MBのダウンロードがあります)');
+  const { FaceLandmarker, FilesetResolver } = await import('./lib/vision_bundle.mjs');
+  const fileset = await FilesetResolver.forVisionTasks('./lib/wasm');
+  const make = (delegate) => FaceLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: MODEL_URL, delegate },
+    runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true,
+  });
+  try { landmarker = await make('GPU'); }
+  catch (e) { console.warn('GPU delegate failed, using CPU', e); landmarker = await make('CPU'); }
+  return landmarker;
+}
+
+async function startCamera() {
+  try {
+    await loadLandmarker();
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }, audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    $('cam').classList.add('on');
+    running = true; detector.reset();
+    setStatus('カメラ動作中。右目だけをつぶってみてください(0.3秒ほど)。');
+    $('gestureState').textContent = '👁 ウインク待機中';
+    requestWake();
+    requestAnimationFrame(loop);
+  } catch (e) {
+    console.error(e);
+    let msg = String(e && e.message || e);
+    if (e && e.name === 'NotAllowedError') msg = 'カメラの使用が許可されていません。Safariの設定でこのサイトのカメラを「許可」にしてください。';
+    if (location.protocol === 'http:' && location.hostname !== 'localhost') msg = 'カメラは https:// のページでしか使えません。(' + msg + ')';
+    setStatus('開始できませんでした: ' + msg);
+  }
+}
+function stopCamera() {
+  running = false;
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  video.srcObject = null; $('cam').classList.remove('on');
+  $('gestureState').textContent = ''; $('ring').style.height = '0';
+  setStatus('カメラを停止しました。');
+}
+$('camStart').onclick = startCamera; $('camStop').onclick = stopCamera;
+$('camBtn').onclick = () => running ? stopCamera() : startCamera();
+
+function blendValue(cats, name) { const c = cats.find(x => x.categoryName === name); return c ? c.score : 0; }
+
+function loop(now) {
+  if (!running) return;
+  requestAnimationFrame(loop);
+  if (video.readyState < 2 || video.currentTime === lastVideoTime) return;
+  if (now - lastTick < 45) return;       // 約20fps に間引く(古いiPadでも軽く)
+  lastTick = now; lastVideoTime = video.currentTime;
+  let res;
+  try { res = landmarker.detectForVideo(video, now); } catch (e) { console.warn(e); return; }
+  const cats = res.faceBlendshapes && res.faceBlendshapes[0] && res.faceBlendshapes[0].categories;
+  if (!cats) { feed(now, null, null); return; }
+  feed(now, blendValue(cats, 'eyeBlinkLeft'), blendValue(cats, 'eyeBlinkRight'));
+}
+
+// モデルの eyeBlinkLeft/Right を「あなたの左目/右目」に変換してから判定する
+function feed(now, mdlLeft, mdlRight) {
+  if (mdlLeft === null) {
+    $('mL').style.width = $('mR').style.width = '0';
+    $('gestureState').textContent = '顔が見つかりません'; $('ring').style.height = '0';
+    detector.update(now, 0, 0);
+    return;
+  }
+  // 既定では、モデルの "Left" をあなたの左目として扱う。入れ替え設定で逆にする。
+  const userLeft = settings.swapEyes ? mdlRight : mdlLeft;
+  const userRight = settings.swapEyes ? mdlLeft : mdlRight;
+  $('mL').style.width = (userLeft * 100) + '%'; $('mR').style.width = (userRight * 100) + '%';
+
+  if (calibUntil) {
+    calibMax.l = Math.max(calibMax.l, mdlLeft); calibMax.r = Math.max(calibMax.r, mdlRight);
+    if (now > calibUntil) {
+      calibUntil = 0;
+      const strong = Math.max(calibMax.l, calibMax.r);
+      if (strong < 0.3) setStatus('目を閉じた反応が弱すぎて判定できませんでした。明るい場所でもう一度試してください。');
+      else {
+        // モデルのどちらのチャンネルが「あなたの右目」か
+        settings.swapEyes = calibMax.l > calibMax.r;  // モデルLeftが反応=モデルLeftがあなたの右目 → 入れ替え
+        store.set('swapEyes', settings.swapEyes);
+        setStatus(`自動合わせ完了(左 ${calibMax.l.toFixed(2)} / 右 ${calibMax.r.toFixed(2)})。右目だけつぶして確認してください。`);
+      }
+    }
+    return;
+  }
+
+  const fired = detector.update(now, userLeft, userRight);
+  $('ring').style.height = (detector.progress * 90) + 'px';
+  $('gestureState').textContent = '👁 ウインク待機中';
+  if (fired) {
+    const next = (fired === 'right') === settings.rightIsNext;
+    $('gestureState').textContent = fired === 'right' ? '右目ウインク' : '左目ウインク';
+    turn(next ? 1 : -1, 'wink');
+  }
+}
+
+$('calib').onclick = () => {
+  if (!running) { setStatus('先に「カメラを開始」を押してください。'); return; }
+  calibMax = { l: 0, r: 0 }; calibUntil = performance.now() + 3000;
+  setStatus('今から3秒間、右目だけをつぶったままにしてください…');
+};
+
+/* デバッグ/テスト用 */
+window.__ppt = { feed, turn, show, get state() { return { cur, total: pages.length, running }; } };
+
+syncUI();
+requestWake();
+</script>
+</body>
+</html>
